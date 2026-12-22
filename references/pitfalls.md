@@ -67,3 +67,46 @@
 
 - DOCX：标题务必按 `Heading N` 样式映射，别靠字号猜；表格 `table.style` 为 None 时照样转管道表；浮动图片可能重复出现两次，按 `inline_shapes` 去重。
 - PPTX：一页一个 `## 第N页：标题`；备注 `slide.notes_slide.notes_text_frame.text` 里可能含占位符，去掉后再写 `> 备注：…`。
+
+> 以下 14–20 来自第二个实测样本：IEEE T-RO 双栏 15 页论文，594×792 pt，Acrobat Distiller 生成，正文 10.0 pt。
+
+## 14. 表格文字被转成轮廓，文本层是空的
+
+- 该样本 Table I/II/III 的表体全是“文字转轮廓”的矢量绘制：`page.get_text()` 在表区域只返回 `TABLE I` 和题注，`pdf_regions.py` 一个单元格都取不到。
+- 判据：区域内 `len(get_text(clip=rect).strip()) < 30`，而同区域 `page.get_drawings()` 有成百上千个小矩形 → 表是画出来的，不是排出来的。
+- 处理：300 dpi 渲染裁剪，逐格人工转写；关键数值换 700/900 dpi 复核。不要因为文本层为空就判定“原文无此表”。
+
+## 15. 双栏论文里 `--auto` 只会出整页宽框
+
+- 双栏（该样本栏宽约 253 pt、页宽 594 pt）时，`pdf_figures.py --auto` 按整页宽提案，会把另一栏正文一起裁进图里。
+- 处理：关掉 auto，手写 spec 走 `--spec`。经验起点：单栏图 x0≈37–41、x1≈290–294；跨栏图 x0≈41、x1≈553–556；页顶图 y0=58。图注 bbox 直接从 `pdf_probe.py` 的 CAPTION 块取，不要估。
+- 裁完必须 `--contact` 出一张总览逐图目视：查页眉、正文首行、相邻图是否被卷进来。
+
+## 16. 小体大写会把字母拆散
+
+- small caps 渲染后文本层出现 `I. I NTRODUCTION`、`A. Nonlearning…`、`L ITERATURE F OCUSED`、`A CCURATE modeling`（drop cap 句首）。
+- 处理：规范为正常大写（`INTRODUCTION` / `ACCURATE`），并在报告“偏差说明”写一句“small caps 排版修正、未改字”。照抄会让标题看起来像错字。
+
+## 17. 词间空格丢失比断词更麻烦
+
+- 同一字体子集可能整段丢空格：`Controllingsoftrobotsusingnonlearning-basedcontrolmeth-`、`respectively.Ontheaccountof…`、`ﬁve milliontimesteps`。这种长串看着像术语，容易漏改。
+- 处理：按上下文逐句补空格，只补空格不改词形。`verify_md.py --pdf` 的缺失词里若出现大量 2–5 字母碎片（`cient`/`signi`/`exible`/`odist`），就是断词与连字的回声，属正常；但要确认没有成句的正文词缺失。
+
+## 18. 花体字母在 10 pt 下退化成普通字母
+
+- `\mathcal{X}^{R}`、`\mathcal{D}` 这类花体，文本层只给 `X R`、`D`。判据：上下标位置出现孤立大写字母，且语义上是“集合/域”。
+- 处理：700 dpi 局部裁剪核对后再写 LaTeX。带细空格的数值（`-10 000.0`）照抄，不要压成 `−10000.0`。
+
+## 19. 批量链接化最容易毁掉图片（实测两次返工）
+
+把 `Fig. N` / `[N]` 批量转成锚点时：
+
+- **alt 里含 `Fig. N` 或 `[N]`**：替换后变成 `![Fig. [3](#fig-3) …](images/fig-003.png)`，渲染器把 `#fig-3` 当图片源，`verify_md.py` 报 `missing image files: ['#fig-3', …]`。
+- **用 `\[([^\]]+)\]\(#[^)]+\)` 清理 alt 会跨过嵌套链接**：alt 内本身有 `[(5)](#eq-5)`，`[^\]]+` 一路吃到内层 `]`，把 `![` 和 “Fig. 5.” 一起吃掉，行首退化成 `!Fig. [5. …`，图片整段消失。
+- 正确顺序：先 linkify 正文；再对 `![` 行**用紧随其后的 `**Fig. N.**` 图注重建 alt**（图注先 flatten 链接、去掉 `]`），而不是在 alt 内删链接。flatten 的安全正则是 `\[([^\[\]]*)\]\(#[^)]+\)`（禁止标签内部出现方括号），循环替换到不动点。
+- 验收：`verify_md.py` 的 `images: N references, all files present` 必须等于图总数（本例 14/14），小于即失败。
+
+## 20. 图与算法的位置取舍
+
+- 双栏原文的图常在“首次引用”之后 1–2 页。Markdown 按“首次引用该图的段落之后”放置，并在报告写明该策略，读者不必翻页。
+- Algorithm 块常插在一个句子中间（`…as shown in Algorithm 1, the policy…`）。先把整段话写完整，再放 ```text 算法块；不要为对齐版面把句子劈成两半。
